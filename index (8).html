@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WorldTreats 🍬</title>
+
+<!-- Tailwind CSS -->
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-storage-compat.js"></script>
+
+<!-- EmailJS -->
+<script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+
+<!-- React -->
+<script src="https://unpkg.com/react@17/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@17/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+
+<style>
+:root { --drawer-width: 380px; }
+.cart-drawer { transition: transform .3s ease, opacity .3s ease; }
+@media (min-width: 768px) {
+  .cart-drawer { position: fixed; top: 0; right: 0; width: var(--drawer-width); height: 100%; transform: translateX(100%); }
+  .cart-drawer.open { transform: translateX(0); }
+}
+@media (max-width: 767px) {
+  .cart-drawer { position: fixed; left: 0; right: 0; bottom: 0; height: 60vh; border-top-left-radius: 14px; border-top-right-radius: 14px; transform: translateY(100%); }
+  .cart-drawer.open { transform: translateY(0); }
+}
+.overlay { transition: opacity .3s ease; }
+.overlay.hidden { opacity: 0; pointer-events: none; }
+.overlay.visible { opacity: 1; pointer-events: all; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: #d6336c; color: white; padding: 0.75rem 1.25rem; border-radius: 8px; opacity: 0; transform: translateY(20px); transition: all 0.4s ease; }
+.toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+
+// --- Firebase Init ---
+const firebaseConfig = {
+  apiKey: "FAKE_FIREBASE_KEY",
+  authDomain: "example.firebaseapp.com",
+  projectId: "example",
+  storageBucket: "example.appspot.com",
+  messagingSenderId: "000000000000",
+  appId: "1:000000000000:web:example",
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+const storage = firebase.storage();
+
+// --- Helper: Toast ---
+function showToast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerText = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.classList.add("show"), 10);
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 400); }, 2500);
+}
+
+// --- Components ---
+function ProductCard({ product, onAdd, isAdmin, onDelete, onEdit }) {
+  return (
+    <div className="bg-white rounded-xl shadow hover:shadow-lg transition p-4 text-center">
+      <img src={product.image} alt={product.name} className="w-full h-40 object-cover rounded-md mb-2" />
+      <h3 className="font-semibold text-lg">{product.name}</h3>
+      <p className="text-pink-600 font-bold">${product.price.toFixed(2)}</p>
+      <p className="text-sm text-gray-400">{product.category}</p>
+      <button onClick={() => onAdd(product)} className="mt-2 bg-pink-600 text-white rounded px-3 py-1 hover:bg-pink-700">Add to Cart</button>
+      {isAdmin && (
+        <div className="flex justify-center gap-2 mt-2">
+          <button onClick={() => onEdit(product)} className="bg-yellow-400 text-white px-2 py-1 rounded">Edit</button>
+          <button onClick={() => onDelete(product.id)} className="bg-red-500 text-white px-2 py-1 rounded">Delete</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Sidebar({ filters, setFilters, products }) {
+  const categories = useMemo(() => {
+    const counts = products.reduce((acc, p) => { acc[p.category] = (acc[p.category] || 0) + 1; return acc; }, {});
+    return counts;
+  }, [products]);
+  return (
+    <aside className="p-4 bg-white rounded-lg shadow w-64">
+      <h3 className="font-semibold mb-2">Category</h3>
+      <div onClick={() => setFilters({ ...filters, category: "all" })} className={`cursor-pointer mb-1 ${filters.category === "all" ? "text-pink-600 font-bold" : ""}`}>All ({products.length})</div>
+      {Object.keys(categories).map(cat => (
+        <div key={cat} onClick={() => setFilters({ ...filters, category: cat })} className={`cursor-pointer mb-1 ${filters.category === cat ? "text-pink-600 font-bold" : ""}`}>
+          {cat} ({categories[cat]})
+        </div>
+      ))}
+      <h3 className="font-semibold mt-4 mb-2">Search</h3>
+      <input type="text" value={filters.search} onChange={e => setFilters({ ...filters, search: e.target.value })}
+        placeholder="Search snacks..." className="w-full border rounded px-2 py-1" />
+    </aside>
+  );
+}
+
+function CartDrawer({ cart, setCart, open, setOpen, onCheckout }) {
+  const total = cart.reduce((a, c) => a + c.price * c.qty, 0).toFixed(2);
+  const increase = id => setCart(prev => prev.map(i => i.id === id ? { ...i, qty: i.qty + 1 } : i));
+  const decrease = id => setCart(prev => prev.map(i => i.id === id ? { ...i, qty: Math.max(1, i.qty - 1) } : i));
+  const remove = id => setCart(prev => prev.filter(i => i.id !== id));
+  useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
+
+  return (
+    <>
+      <div className={open ? "overlay visible fixed inset-0 bg-black bg-opacity-50 z-40" : "overlay hidden fixed inset-0 bg-black bg-opacity-50 z-40"} onClick={() => setOpen(false)}></div>
+      <div className={\`cart-drawer bg-white z-50 shadow-xl p-4 flex flex-col justify-between \${open ? "open" : ""}\`}>
+        <div>
+          <h2 className="text-xl font-bold mb-2">Your Cart</h2>
+          {cart.length === 0 && <p>Cart is empty</p>}
+          {cart.map(i => (
+            <div key={i.id} className="flex justify-between border-b py-2">
+              <span>{i.name} (${i.price})</span>
+              <div>
+                <button onClick={() => decrease(i.id)} className="px-2">-</button>
+                {i.qty}
+                <button onClick={() => increase(i.id)} className="px-2">+</button>
+                <button onClick={() => remove(i.id)} className="text-red-500 px-2">x</button>
+              </div>
+            </div>
+          ))}
+        </div>
+        {cart.length > 0 && (
+          <div>
+            <div className="text-right font-semibold mt-2">Total: ${total}</div>
+            <div className="flex justify-between mt-2">
+              <button onClick={() => setCart([])} className="bg-gray-300 px-3 py-1 rounded">Clear</button>
+              <button onClick={onCheckout} className="bg-pink-600 text-white px-3 py-1 rounded">Checkout</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function AdminPanel({ addProduct, isAdmin, editProduct }) {
+  const [editData, setEditData] = useState(null);
+  if (!isAdmin) return null;
+  return (
+    <div className="p-4 bg-white rounded-lg shadow w-64">
+      <h3 className="font-semibold mb-2">{editData ? "Edit Product" : "Add Product"}</h3>
+      <form onSubmit={e => addProduct(e, editData, setEditData)}>
+        <input name="name" placeholder="Name" defaultValue={editData?.name || ""} className="border rounded px-2 py-1 w-full mb-1" />
+        <input name="price" type="number" step="0.01" placeholder="Price" defaultValue={editData?.price || ""} className="border rounded px-2 py-1 w-full mb-1" />
+        <select name="category" defaultValue={editData?.category || "chocolate"} className="border rounded px-2 py-1 w-full mb-1">
+          <option value="chocolate">Chocolate</option>
+          <option value="chips">Chips</option>
+          <option value="drinks">Drinks</option>
+          <option value="cookies">Cookies</option>
+          <option value="candy">Candy</option>
+        </select>
+        <input name="image" type="file" accept="image/*" className="mb-2" />
+        <button type="submit" className="bg-pink-600 text-white rounded px-3 py-1 w-full">{editData ? "Update" : "Add Product"}</button>
+      </form>
+    </div>
+  );
+}
+
+function App() {
+  const [products, setProducts] = useState([]);
+  const [cart, setCart] = useState(() => JSON.parse(localStorage.getItem("cart") || "[]"));
+  const [filters, setFilters] = useState({ category: "all", search: "" });
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [cartOpen, setCartOpen] = useState(false);
+
+  useEffect(() => {
+    db.collection("products").onSnapshot(snap => setProducts(snap.docs.map(doc => ({ id: doc.id, ...doc.data() }))));
+  }, []);
+
+  const filtered = products.filter(p => (filters.category === "all" || p.category === filters.category) && p.name.toLowerCase().includes(filters.search.toLowerCase()));
+
+  const addToCart = p => {
+    setCart(prev => {
+      const exist = prev.find(i => i.id === p.id);
+      if (exist) return prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i);
+      return [...prev, { ...p, qty: 1 }];
+    });
+    showToast("Added to cart!");
+  };
+
+  const checkout = () => {
+    showToast("Order placed! (EmailJS here)");
+    setCart([]);
+  };
+
+  const addProduct = async (e, editData, resetEdit) => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    const price = parseFloat(e.target.price.value);
+    const category = e.target.category.value;
+    const file = e.target.image.files[0];
+    if (!name || !price || !category) return alert("Fill all fields");
+    try {
+      let imageUrl = editData?.image || "";
+      if (file) {
+        const ref = storage.ref().child(\`products/\${Date.now()}_\${file.name}\`);
+        await ref.put(file);
+        imageUrl = await ref.getDownloadURL();
+      }
+      if (editData) {
+        await db.collection("products").doc(editData.id).update({ name, price, category, image: imageUrl });
+        resetEdit(null);
+        showToast("Product updated");
+      } else {
+        await db.collection("products").add({ name, price, category, image: imageUrl });
+        showToast("Product added");
+      }
+      e.target.reset();
+    } catch (err) { alert("Upload failed: " + err.message); }
+  };
+
+  const deleteProduct = async id => {
+    await db.collection("products").doc(id).delete();
+    showToast("Product deleted");
+  };
+
+  const handleLogin = async () => {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    const res = await firebase.auth().signInWithPopup(provider);
+    const email = res.user.email;
+    if (email === "admin@example.com") setIsAdmin(true);
+    showToast("Signed in as " + email);
+  };
+
+  return (
+    <div>
+      <header className="flex justify-between items-center p-4 bg-white shadow">
+        <h1 className="text-pink-600 font-bold text-2xl">WorldTreats</h1>
+        <div className="flex gap-2">
+          <button onClick={handleLogin} className="bg-gray-200 px-3 py-1 rounded">Login</button>
+          <button onClick={() => setCartOpen(!cartOpen)} className="relative bg-pink-600 text-white px-4 py-1 rounded">Cart {cart.length > 0 && (<span className="absolute -top-2 -right-2 bg-white text-pink-600 text-xs rounded-full px-2">{cart.length}</span>)}</button>
+        </div>
+      </header>
+
+      <main className="flex flex-wrap p-4 gap-4">
+        <Sidebar filters={filters} setFilters={setFilters} products={products} />
+        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+          {filtered.map(p => (
+            <ProductCard key={p.id} product={p} onAdd={addToCart} isAdmin={isAdmin} onDelete={deleteProduct} />
+          ))}
+        </div>
+        <AdminPanel addProduct={addProduct} isAdmin={isAdmin} />
+      </main>
+
+      <CartDrawer cart={cart} setCart={setCart} open={cartOpen} setOpen={setCartOpen} onCheckout={checkout} />
+
+      <footer className="text-center p-4 text-sm text-gray-500">© 2025 WorldTreats. All rights reserved.</footer>
+    </div>
+  );
+}
+
+ReactDOM.render(<App />, document.getElementById("root"));
+</script>
+</body>
+</html>
